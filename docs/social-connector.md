@@ -57,11 +57,8 @@ title or URL changes update the existing remote status, and disabling the option
 the article removes it. Creation uses an idempotency key and the remote status ID is kept only
 as operational connector state.
 
-An untitled Micropub note selected through `mp-syndicate-to` is a cross-post rather than an
-article announcement. Pure Blog sends its authored content without the generated helper title
-or an additional canonical URL. Markdown notes retain their Markdown content type, so a
-GoToSocial connection can render blockquotes and links without creating a duplicate blog card.
-Empty notes keep the normal announcement fallback.
+An untitled Micropub note selected through `mp-syndicate-to` uses the announcement template
+with the title omitted. The announcement keeps the template's wording and the note's canonical URL.
 
 The owner can configure one global announcement template under **Settings → Social**. The
 template accepts `{title}` and the required `{url}` placeholder; leaving it empty restores the

@@ -749,10 +749,11 @@ function social_run_announcement(string $slug, string $action, ?int $now = null,
         if ($record !== null) social_run_announcement($slug, 'delete', $now, $archiveId);
         return;
     }
-    social_publish_announcement($slug, trim((string) $post['title']), $record, $connection, $now, $post);
+    $title = post_is_note($post) ? '' : (string) $post['title'];
+    social_publish_announcement($slug, $title, $record, $connection, $now);
 }
 
-function social_publish_announcement(string $slug, string $title, ?array $record = null, ?array $connection = null, ?int $now = null, ?array $post = null): void
+function social_publish_announcement(string $slug, string $title, ?array $record = null, ?array $connection = null, ?int $now = null): void
 {
     $now ??= time();
     $connection ??= social_connection();
@@ -760,27 +761,12 @@ function social_publish_announcement(string $slug, string $title, ?array $record
     $archiveId = social_active_archive_id($connection);
     if ($archiveId <= 0) return;
     $record ??= social_announcement_record($slug);
-    $noteContentType = '';
-    if ($post !== null && post_is_note($post)) {
-        $noteContentType = ($post['micropub_content_format'] ?? '') === 'markdown' ? 'text/markdown' : 'text/plain';
-        $text = trim((string) ($post['content'] ?? ''));
-        if (($post['micropub_content_format'] ?? '') === 'html') $text = social_plain_text($text);
-    } else {
-        $text = '';
-    }
-    if ($text === '') {
-        $noteContentType = '';
-        $text = social_render_announcement(
-            social_announcement_template($connection),
-            $title,
-            webmention_sender_content_url('post', $slug)
-        );
-    }
-    $hash = hash('sha256', ($noteContentType !== '' ? $noteContentType . "\0" : '') . $text);
+    $template = social_announcement_template($connection);
+    if ($title === '') $template = preg_replace('/[ \t]*\{title\}[ \t]*/', ' ', $template);
+    $text = social_render_announcement($template, $title, webmention_sender_content_url('post', $slug));
+    $hash = hash('sha256', $text);
     if ($record !== null && hash_equals((string) $record['content_hash'], $hash)) return;
-    $form = ['status' => $text, 'visibility' => 'public'];
-    if ($noteContentType !== '') $form['content_type'] = $noteContentType;
-    $options = ['form' => $form, 'idempotency_key' => hash('sha256', 'pureblog:' . $slug . ':' . $hash)];
+    $options = ['form' => ['status' => $text, 'visibility' => 'public'], 'idempotency_key' => hash('sha256', 'pureblog:' . $slug . ':' . $hash)];
     $method = $record !== null && (string) $record['remote_id'] !== '' ? 'PUT' : 'POST';
     $path = $method === 'PUT' ? '/api/v1/statuses/' . rawurlencode((string) $record['remote_id']) : '/api/v1/statuses';
     $remote = social_decode_response(social_api_request($method, $path, $options, $connection), 'Blog announcement');
