@@ -749,7 +749,8 @@ function social_run_announcement(string $slug, string $action, ?int $now = null,
         if ($record !== null) social_run_announcement($slug, 'delete', $now, $archiveId);
         return;
     }
-    social_publish_announcement($slug, trim((string) $post['title']), $record, $connection, $now);
+    $title = post_is_note($post) ? '' : (string) $post['title'];
+    social_publish_announcement($slug, $title, $record, $connection, $now);
 }
 
 function social_publish_announcement(string $slug, string $title, ?array $record = null, ?array $connection = null, ?int $now = null): void
@@ -760,11 +761,9 @@ function social_publish_announcement(string $slug, string $title, ?array $record
     $archiveId = social_active_archive_id($connection);
     if ($archiveId <= 0) return;
     $record ??= social_announcement_record($slug);
-    $text = social_render_announcement(
-        social_announcement_template($connection),
-        $title,
-        webmention_sender_content_url('post', $slug)
-    );
+    $template = social_announcement_template($connection);
+    if ($title === '') $template = preg_replace('/[ \t]*\{title\}[ \t]*/', ' ', $template);
+    $text = social_render_announcement($template, $title, webmention_sender_content_url('post', $slug));
     $hash = hash('sha256', $text);
     if ($record !== null && hash_equals((string) $record['content_hash'], $hash)) return;
     $options = ['form' => ['status' => $text, 'visibility' => 'public'], 'idempotency_key' => hash('sha256', 'pureblog:' . $slug . ':' . $hash)];

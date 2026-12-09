@@ -180,6 +180,19 @@ try {
             social_test_assert(str_contains($error->getMessage(), $expectedError), 'Unexpected announcement template validation error.');
         }
     }
+    social_set_settings(true, 'Frisch im #Blog: {title} {url}', 1305);
+    social_publish_announcement('note-post', 'Old helper title', null, null, 1306);
+    $noteAnnouncement = social_announcement_record('note-post');
+    $noteRequestCount = count($requests);
+    social_publish_announcement('note-post', '', $noteAnnouncement, null, 1307);
+    social_test_assert(
+        count($requests) === $noteRequestCount + 1
+        && $requests[array_key_last($requests)][0] === 'PUT'
+        && ($requests[array_key_last($requests)][2]['form']['status'] ?? '') === 'Frisch im #Blog: http://localhost/note-post',
+        'The existing note status was not updated to a short blog announcement.'
+    );
+    social_publish_announcement('note-post', '', social_announcement_record('note-post'), null, 1308);
+    social_test_assert(count($requests) === $noteRequestCount + 1, 'An unchanged note announcement was sent twice.');
 
     plus_database()->prepare('INSERT INTO plus_social_announcements (archive_id,post_slug,remote_id,remote_url,content_hash,updated_at) VALUES (?,?,?,?,?,?)')
         ->execute([social_active_archive_id(), 'post', 'announcement-1', 'https://example.social/@rene/announcement-1', 'hash', 1300]);

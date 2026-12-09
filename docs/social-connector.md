@@ -57,6 +57,9 @@ title or URL changes update the existing remote status, and disabling the option
 the article removes it. Creation uses an idempotency key and the remote status ID is kept only
 as operational connector state.
 
+An untitled Micropub note selected through `mp-syndicate-to` uses the announcement template
+with the title omitted. The announcement keeps the template's wording and the note's canonical URL.
+
 The owner can configure one global announcement template under **Settings → Social**. The
 template accepts `{title}` and the required `{url}` placeholder; leaving it empty restores the
 default `{title}`, a blank line, and `{url}`. The server applies this template equally to posts
