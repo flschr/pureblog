@@ -2,5 +2,7 @@
 /cache/
 /vendor/
 /data/plus/
+/data/content-index.sqlite*
+/data/content-mutations.lock
 .DS_Store
 content/posts/.scheduler.lock

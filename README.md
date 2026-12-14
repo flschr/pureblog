@@ -31,6 +31,18 @@ The optional [social connector](docs/social-connector.md) connects one Mastodon-
 account through OAuth, keeps a local read-only microblog projection, and can announce selected
 blog posts without making either product depend on the other.
 
+## Persistent content projection
+
+Pure Blog Plus stores a rebuildable SQLite projection in `data/content-index.sqlite`.
+Public collection and slug lookups read that projection instead of reparsing every
+Markdown file per PHP request. The canonical writers update the Markdown source and
+projection under the shared content-mutation lock; an interrupted mutation leaves an
+invalid marker so the next read performs one locked rebuild. Filesystem imports and
+restores must call `rebuild_content_index()` before serving changed content.
+
+Markdown remains the canonical source. The projection is deliberately excluded from
+backups and can be recreated after restore or upgrade.
+
 ## Pure Blog foundation
 
 Pure Blog is a simple, flat‑file blogging platform with a Markdown‑first editor and a lightweight admin area. It stores posts and pages as Markdown files on disk—no database required.

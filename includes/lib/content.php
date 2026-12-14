@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/content-index.php';
+
 function pureblog_with_content_mutation_lock(callable $mutation)
 {
     static $handle = null;
@@ -746,42 +748,20 @@ function publish_scheduled_posts(): int
 
 function publish_scheduled_posts_locked(): int
 {
-    if (!is_dir(PUREBLOG_POSTS_PATH)) {
-        return 0;
-    }
-
-    $files = glob(PUREBLOG_POSTS_PATH . '/*.md') ?: [];
     $config = load_config();
     $now = new DateTimeImmutable('now', site_timezone_object($config));
     $count = 0;
 
-    foreach ($files as $file) {
-        $front = parse_post_meta_only($file);
-        if (($front['status'] ?? '') !== 'scheduled') {
+    foreach (get_all_posts(true) as $candidate) {
+        if (($candidate['status'] ?? '') !== 'scheduled') {
             continue;
         }
-
-        $dt = parse_post_datetime_with_timezone($front['date'] ?? '', $config);
+        $dt = parse_post_datetime_with_timezone($candidate['date'] ?? '', $config);
         if ($dt === null || $dt > $now) {
             continue;
         }
-
-        $parsed = parse_post_file($file);
-        $fm = $parsed['front_matter'];
-        $knownKeys = ['title', 'slug', 'date', 'status', 'tags', 'description', 'categories', 'layout'];
-        $post = array_merge(
-            array_diff_key($fm, array_flip($knownKeys)),
-            [
-                'title'       => $fm['title'] ?? 'Untitled',
-                'slug'        => $fm['slug'] ?? '',
-                'date'        => $fm['date'] ?? '',
-                'status'      => 'published',
-                'tags'        => $fm['tags'] ?? [],
-                'description' => $fm['description'] ?? '',
-                'content'     => $parsed['content'],
-                'layout'      => $fm['layout'] ?? '',
-            ]
-        );
+        $post = $candidate;
+        $post['status'] = 'published';
 
         $saveError = '';
         if (save_post($post, $post['slug'], $post['date'], 'scheduled', $saveError)) {
@@ -975,41 +955,19 @@ function get_all_posts_meta(bool $includeDrafts = false, bool $bustCache = false
 {
     static $all = null;
     static $published = null;
-    if ($bustCache) {
+    static $loadedGeneration = null;
+    $generation = pureblog_content_index_generation();
+    if ($bustCache || $loadedGeneration !== $generation) {
         $all = null;
         $published = null;
+        $loadedGeneration = $generation;
     }
     if ($all === null) {
-        if (!is_dir(PUREBLOG_POSTS_PATH)) {
-            $all = [];
-            $published = [];
-        } else {
-            $files = glob(PUREBLOG_POSTS_PATH . '/*.md') ?: [];
-            $posts = [];
-            $config = load_config();
-            foreach ($files as $file) {
-                $front = parse_post_meta_only($file);
-                $status = $front['status'] ?? 'draft';
-                $dateString = $front['date'] ?? '';
-                $dt = parse_post_datetime_with_timezone($dateString, $config);
-                $timestamp = $dt ? $dt->getTimestamp() : 0;
-                $knownFrontKeys = ['title', 'slug', 'date', 'status', 'tags', 'description', 'categories'];
-                $extraFront = array_diff_key($front, array_flip($knownFrontKeys));
-                $posts[] = array_merge($extraFront, [
-                    'title'       => $front['title'] ?? 'Untitled',
-                    'slug'        => $front['slug'] ?? '',
-                    'date'        => $dateString,
-                    'timestamp'   => $timestamp,
-                    'status'      => $status,
-                    'tags'        => $front['tags'] ?? [],
-                    'description' => $front['description'] ?? '',
-                    'path'        => $file,
-                ]);
-            }
-            usort($posts, fn($a, $b) => ($b['timestamp'] <=> $a['timestamp']));
-            $all = $posts;
-            $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
-        }
+        $all = array_map(static function (array $post): array {
+            unset($post['content']);
+            return $post;
+        }, pureblog_content_index_rows('post', true));
+        $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
     }
 
     return $includeDrafts ? $all : $published;
@@ -1019,48 +977,16 @@ function get_all_posts(bool $includeDrafts = false, bool $bustCache = false): ar
 {
     static $all = null;
     static $published = null;
-    if ($bustCache) {
+    static $loadedGeneration = null;
+    $generation = pureblog_content_index_generation();
+    if ($bustCache || $loadedGeneration !== $generation) {
         $all = null;
         $published = null;
+        $loadedGeneration = $generation;
     }
     if ($all === null) {
-        if (!is_dir(PUREBLOG_POSTS_PATH)) {
-            $all = [];
-            $published = [];
-        } else {
-            $files = glob(PUREBLOG_POSTS_PATH . '/*.md') ?: [];
-            $posts = [];
-
-            $config = load_config();
-            foreach ($files as $file) {
-                $parsed = parse_post_file($file);
-                $front = $parsed['front_matter'];
-                $status = $front['status'] ?? 'draft';
-
-                $dateString = $front['date'] ?? '';
-                $dt = parse_post_datetime_with_timezone($dateString, $config);
-                $timestamp = $dt ? $dt->getTimestamp() : 0;
-
-                $knownFrontKeys = ['title', 'slug', 'date', 'status', 'tags', 'description', 'categories'];
-                $extraFront = array_diff_key($front, array_flip($knownFrontKeys));
-
-                $posts[] = array_merge($extraFront, [
-                    'title' => $front['title'] ?? 'Untitled',
-                    'slug' => $front['slug'] ?? '',
-                    'date' => $dateString,
-                    'timestamp' => $timestamp,
-                    'status' => $status,
-                    'tags' => $front['tags'] ?? [],
-                    'description' => $front['description'] ?? '',
-                    'content' => $parsed['content'],
-                    'path' => $file,
-                ]);
-            }
-
-            usort($posts, fn($a, $b) => ($b['timestamp'] <=> $a['timestamp']));
-            $all = $posts;
-            $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
-        }
+        $all = pureblog_content_index_rows('post', true);
+        $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
     }
 
     return $includeDrafts ? $all : $published;
@@ -1068,14 +994,7 @@ function get_all_posts(bool $includeDrafts = false, bool $bustCache = false): ar
 
 function get_post_by_slug(string $slug, bool $includeDrafts = false): ?array
 {
-    $posts = get_all_posts($includeDrafts);
-    foreach ($posts as $post) {
-        if ($post['slug'] === $slug) {
-            return $post;
-        }
-    }
-
-    return null;
+    return pureblog_content_index_by_slug('post', $slug, $includeDrafts);
 }
 
 function get_adjacent_posts_by_slug(string $slug, bool $includeDrafts = false): array
@@ -1103,40 +1022,16 @@ function get_all_pages(bool $includeDrafts = false, bool $bustCache = false): ar
 {
     static $all = null;
     static $published = null;
-    if ($bustCache) {
+    static $loadedGeneration = null;
+    $generation = pureblog_content_index_generation();
+    if ($bustCache || $loadedGeneration !== $generation) {
         $all = null;
         $published = null;
+        $loadedGeneration = $generation;
     }
     if ($all === null) {
-        if (!is_dir(PUREBLOG_PAGES_PATH)) {
-            $all = [];
-            $published = [];
-        } else {
-            $files = glob(PUREBLOG_PAGES_PATH . '/*.md') ?: [];
-            $pages = [];
-
-            foreach ($files as $file) {
-                $parsed = parse_post_file($file);
-                $front = $parsed['front_matter'];
-                $status = $front['status'] ?? 'draft';
-
-                $knownPageKeys = ['title', 'slug', 'status', 'description', 'include_in_nav', 'categories'];
-                $extraFront = array_diff_key($front, array_flip($knownPageKeys));
-                $pages[] = array_merge($extraFront, [
-                    'title'          => $front['title'] ?? 'Untitled',
-                    'slug'           => $front['slug'] ?? '',
-                    'status'         => $status,
-                    'description'    => $front['description'] ?? '',
-                    'include_in_nav' => $front['include_in_nav'] ?? true,
-                    'content'        => $parsed['content'],
-                    'path'           => $file,
-                ]);
-            }
-
-            usort($pages, fn($a, $b) => ($a['title'] <=> $b['title']));
-            $all = $pages;
-            $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
-        }
+        $all = pureblog_content_index_rows('page', true);
+        $published = array_values(array_filter($all, fn($p) => ($p['status'] ?? 'draft') === 'published'));
     }
 
     return $includeDrafts ? $all : $published;
@@ -1144,14 +1039,7 @@ function get_all_pages(bool $includeDrafts = false, bool $bustCache = false): ar
 
 function get_page_by_slug(string $slug, bool $includeDrafts = false): ?array
 {
-    $pages = get_all_pages($includeDrafts);
-    foreach ($pages as $page) {
-        if ($page['slug'] === $slug) {
-            return $page;
-        }
-    }
-
-    return null;
+    return pureblog_content_index_by_slug('page', $slug, $includeDrafts);
 }
 
 function save_page(array &$page, ?string $originalSlug = null, ?string $originalStatus = null, ?string &$error = null): bool
@@ -1274,6 +1162,7 @@ function save_page_locked(array &$page, ?string $originalSlug = null, ?string $o
         }
     }
 
+    pureblog_content_index_prepare_mutation();
     if (!pureblog_atomic_write_file($path, $body)) {
         if ($renamedImageFolder !== null) {
             @rename($renamedImageFolder[0], $renamedImageFolder[1]);
@@ -1293,6 +1182,7 @@ function save_page_locked(array &$page, ?string $originalSlug = null, ?string $o
         }
     }
 
+    pureblog_content_index_upsert('page', $path, $existingPath !== null ? basename($existingPath) : null);
     get_all_pages(true, true);
     build_search_index();
     cache_clear();
@@ -1316,10 +1206,12 @@ function delete_page_by_slug_locked(string $slug): bool
     }
 
     $imageDir = PUREBLOG_CONTENT_IMAGES_PATH . '/' . $slug;
+    pureblog_content_index_prepare_mutation();
     $deleted = pureblog_stage_content_delete($path, $imageDir);
     if (!$deleted) {
         return false;
     }
+    pureblog_content_index_delete('page', $slug);
     get_all_pages(true, true);
     build_search_index();
     cache_clear();
@@ -1330,7 +1222,7 @@ function post_custom_front_matter_fields(array $post): array
 {
     $reserved = array_fill_keys(array_merge([
         'title', 'slug', 'date', 'timestamp', 'status', 'tags', 'description', 'content', 'path',
-        'layout', 'layout_fields', 'feature_image', 'categories', 'social_announce',
+        'layout', 'layout_fields', 'feature_image', 'categories', 'social_announce', 'content_signature',
     ], post_protocol_metadata_fields()), true);
     $fields = [];
     foreach ($post as $fieldName => $fieldValue) {
@@ -1345,7 +1237,7 @@ function page_custom_front_matter_fields(array $page): array
 {
     $reserved = array_fill_keys([
         'title', 'slug', 'status', 'description', 'include_in_nav', 'content', 'path',
-        'feature_image', 'custom_fields',
+        'feature_image', 'custom_fields', 'content_signature',
     ], true);
     $fields = [];
     foreach ($page as $fieldName => $fieldValue) {
@@ -1401,25 +1293,12 @@ function save_content_feature_image(
 
 function find_post_filepath_by_slug(string $slug): ?string
 {
-    foreach (get_all_posts(true) as $post) {
-        if ($post['slug'] === $slug) {
-            return $post['path'];
-        }
-    }
-    return null;
+    return get_post_by_slug($slug, true)['path'] ?? null;
 }
 
 function published_content_slug_exists(string $slug): bool
 {
-    if ($slug === '') return false;
-    foreach ([PUREBLOG_POSTS_PATH, PUREBLOG_PAGES_PATH] as $directory) {
-        if (!is_dir($directory)) continue;
-        foreach (glob($directory . '/*.md') ?: [] as $file) {
-            $front = parse_post_meta_only($file);
-            if (($front['status'] ?? 'draft') === 'published' && ($front['slug'] ?? '') === $slug) return true;
-        }
-    }
-    return false;
+    return pureblog_content_index_published_slug_exists($slug);
 }
 
 function delete_post_by_slug(string $slug): bool
@@ -1444,8 +1323,12 @@ function delete_post_by_slug_locked(string $slug): bool
     }
 
     $imageDir = PUREBLOG_CONTENT_IMAGES_PATH . '/' . $slug;
+    pureblog_content_index_prepare_mutation();
     $deleted = pureblog_stage_content_delete($path, $imageDir);
     if ($deleted) {
+        pureblog_content_index_delete('post', $slug);
+        get_all_posts(true, true);
+        get_all_posts_meta(true, true);
         build_search_index();
         build_tag_index();
         cache_clear();
@@ -1634,6 +1517,7 @@ function save_post_locked(array &$post, ?string $originalSlug = null, ?string $o
         }
     }
 
+    pureblog_content_index_prepare_mutation();
     if (!pureblog_atomic_write_file($path, $body)) {
         if ($renamedImageFolder !== null) {
             @rename($renamedImageFolder[0], $renamedImageFolder[1]);
@@ -1654,6 +1538,9 @@ function save_post_locked(array &$post, ?string $originalSlug = null, ?string $o
         }
     }
 
+    pureblog_content_index_upsert('post', $path, $oldPath !== null ? basename($oldPath) : null);
+    get_all_posts(true, true);
+    get_all_posts_meta(true, true);
     build_search_index();
     build_tag_index();
     cache_clear();
