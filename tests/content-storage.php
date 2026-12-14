@@ -130,6 +130,29 @@ try {
 
     $postPath = PUREBLOG_POSTS_PATH . '/2026-11-22-writer.md';
     file_put_contents($postPath, "---\ntitle: Writer\nslug: writer\ndate: 2026-11-22 12:00\nstatus: published\ntags: [one, two]\ndescription: Preserved\nlayout: essay\nfeature_image: /old.jpg\nsocial_announce: true\nmicropub_kind: article\ncustom_byline: Rene\n---\n\nBody stays intact.\n");
+    rebuild_content_index();
+    $postsOffline = $root . '/posts-offline';
+    $pagesOffline = $root . '/pages-offline';
+    rename(PUREBLOG_POSTS_PATH, $postsOffline);
+    rename(PUREBLOG_PAGES_PATH, $pagesOffline);
+    $indexedWriter = get_post_by_slug('writer', true);
+    test_assert(trim((string) ($indexedWriter['content'] ?? '')) === 'Body stays intact.', 'Direct post lookup reread Markdown instead of using the persistent projection.');
+    test_assert(count(get_all_posts(true, true)) >= 2, 'The post collection depended on the Markdown directory after index initialization.');
+    test_assert(($indexedPhotos = get_page_by_slug('photos', true)) !== null && str_contains($indexedPhotos['content'], 'large body'), 'Direct page lookup reread Markdown instead of using the persistent projection.');
+    rename($postsOffline, PUREBLOG_POSTS_PATH);
+    rename($pagesOffline, PUREBLOG_PAGES_PATH);
+
+    pureblog_content_index_prepare_mutation();
+    file_put_contents(PUREBLOG_POSTS_PATH . '/2026-11-23-recovered.md', "---\ntitle: Recovered\nslug: recovered\ndate: 2026-11-23 12:00\nstatus: published\ntags: []\n---\n\nRecovered after an interrupted mutation.\n");
+    test_assert((get_post_by_slug('recovered', true)['title'] ?? '') === 'Recovered', 'An interrupted filesystem mutation did not trigger a self-healing index rebuild.');
+
+    $database = pureblog_content_index_database();
+    $database->exec("UPDATE content_index_entries SET data='not-json' WHERE kind='post' AND slug='writer'");
+    test_assert((get_post_by_slug('writer', true)['title'] ?? '') === 'Writer', 'Malformed projected JSON did not trigger a self-healing index rebuild.');
+    pureblog_content_index_reset_database();
+    foreach (['-wal', '-shm'] as $suffix) @unlink(pureblog_content_index_path() . $suffix);
+    file_put_contents(pureblog_content_index_path(), 'not a sqlite database');
+    test_assert((get_post_by_slug('writer', true)['title'] ?? '') === 'Writer', 'A corrupt SQLite content projection did not rebuild from Markdown.');
     get_all_posts(true, true);
     $cacheBefore = $GLOBALS['_pureblog_test_cache_clears'];
     $searchBefore = $GLOBALS['_pureblog_test_search_builds'];
@@ -149,6 +172,7 @@ try {
 
     $pagePath = PUREBLOG_PAGES_PATH . '/writer-page.md';
     file_put_contents($pagePath, "---\ntitle: Writer page\nslug: writer-page\nstatus: published\ndescription: Preserved page\ninclude_in_nav: false\nfeature_image: /old-page.jpg\ncustom_banner: Keep me\n---\n\nPage body stays intact.\n");
+    rebuild_content_index();
     get_all_pages(true, true);
     $cacheBefore = $GLOBALS['_pureblog_test_cache_clears'];
     $searchBefore = $GLOBALS['_pureblog_test_search_builds'];
@@ -171,6 +195,7 @@ try {
     $futurePostPath = PUREBLOG_POSTS_PATH . '/2099-01-01-future.md';
     file_put_contents($duePostPath, "---\ntitle: Due\nslug: due\ndate: 2000-01-01 12:00\nstatus: scheduled\ntags: []\n---\n\nDue body.\n");
     file_put_contents($futurePostPath, "---\ntitle: Future\nslug: future\ndate: 2099-01-01 12:00\nstatus: scheduled\ntags: []\n---\n\nFuture body.\n");
+    rebuild_content_index();
     test_assert(publish_scheduled_posts() === 1, 'The explicit scheduler did not publish exactly one due post.');
     test_assert((parse_post_file($duePostPath)['front_matter']['status'] ?? '') === 'published', 'The due post remained scheduled.');
     test_assert((parse_post_file($futurePostPath)['front_matter']['status'] ?? '') === 'scheduled', 'The future post was published early.');
