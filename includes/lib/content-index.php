@@ -9,10 +9,17 @@ function pureblog_content_index_path(): string
     return PUREBLOG_DATA_PATH . '/content-index.sqlite';
 }
 
+function pureblog_content_index_reset_database(): void
+{
+    $databases = &$GLOBALS['_pureblog_content_index_databases'];
+    if (is_array($databases)) unset($databases[pureblog_content_index_path()]);
+}
+
 function pureblog_content_index_database(): PDO
 {
-    static $databases = [];
     $path = pureblog_content_index_path();
+    $databases = &$GLOBALS['_pureblog_content_index_databases'];
+    if (!is_array($databases)) $databases = [];
     if (isset($databases[$path])) return $databases[$path];
 
     if (!is_dir(PUREBLOG_DATA_PATH)
@@ -42,6 +49,46 @@ function pureblog_content_index_database(): PDO
     CREATE INDEX IF NOT EXISTS content_index_posts ON content_index_entries(kind, status, timestamp DESC, slug);");
     @chmod($path, 0600);
     return $databases[$path] = $database;
+}
+
+function pureblog_content_index_recoverable(Throwable $error): bool
+{
+    if ($error instanceof JsonException) return true;
+    if (!$error instanceof PDOException) return false;
+    $message = strtolower($error->getMessage());
+    return str_contains($message, 'database disk image is malformed')
+        || str_contains($message, 'file is not a database')
+        || str_contains($message, 'database corrupt');
+}
+
+function pureblog_content_index_recover(Throwable $error): PDO
+{
+    if (!pureblog_content_index_recoverable($error)) throw $error;
+    return pureblog_with_content_mutation_lock(static function () use ($error): PDO {
+        pureblog_content_index_reset_database();
+        try {
+            $database = pureblog_content_index_database();
+            if (!$error instanceof JsonException
+                && $database->query('PRAGMA quick_check')->fetchColumn() === 'ok'
+                && pureblog_content_index_ready($database)) return $database;
+        } catch (Throwable $current) {
+            if (!pureblog_content_index_recoverable($current)) throw $current;
+        }
+        pureblog_content_index_reset_database();
+        foreach (['', '-wal', '-shm'] as $suffix) @unlink(pureblog_content_index_path() . $suffix);
+        pureblog_rebuild_content_index_locked();
+        return pureblog_content_index_database();
+    });
+}
+
+function pureblog_content_index_read(callable $read)
+{
+    try {
+        return $read(pureblog_content_index_ensure());
+    } catch (Throwable $error) {
+        $database = pureblog_content_index_recover($error);
+        return $read($database);
+    }
 }
 
 function pureblog_content_index_meta(PDO $database, string $key): ?string
@@ -162,8 +209,12 @@ function rebuild_content_index(): string
 
 function pureblog_content_index_ensure(): PDO
 {
-    $database = pureblog_content_index_database();
-    if (pureblog_content_index_ready($database)) return $database;
+    try {
+        $database = pureblog_content_index_database();
+        if (pureblog_content_index_ready($database)) return $database;
+    } catch (Throwable $error) {
+        return pureblog_content_index_recover($error);
+    }
     pureblog_with_content_mutation_lock(static function () use ($database): void {
         if (!pureblog_content_index_ready($database)) pureblog_rebuild_content_index_locked();
     });
@@ -172,8 +223,9 @@ function pureblog_content_index_ensure(): PDO
 
 function pureblog_content_index_generation(): string
 {
-    $database = pureblog_content_index_ensure();
-    return pureblog_content_index_meta($database, 'generation') ?? pureblog_content_index_refresh_generation($database);
+    return pureblog_content_index_read(static fn(PDO $database): string =>
+        pureblog_content_index_meta($database, 'generation') ?? pureblog_content_index_refresh_generation($database)
+    );
 }
 
 function pureblog_content_index_prepare_mutation(): void
@@ -197,7 +249,11 @@ function pureblog_content_index_upsert(string $kind, string $path, ?string $oldS
         pureblog_content_index_set_meta($database, 'initialized', '1');
         $database->exec('COMMIT');
     } catch (Throwable $error) {
-        $database->exec('ROLLBACK');
+        if ($database->inTransaction()) $database->rollBack();
+        if (pureblog_content_index_recoverable($error)) {
+            pureblog_content_index_recover($error);
+            return;
+        }
         throw $error;
     }
 }
@@ -214,47 +270,55 @@ function pureblog_content_index_delete(string $kind, string $slug): void
         pureblog_content_index_set_meta($database, 'initialized', '1');
         $database->exec('COMMIT');
     } catch (Throwable $error) {
-        $database->exec('ROLLBACK');
+        if ($database->inTransaction()) $database->rollBack();
+        if (pureblog_content_index_recoverable($error)) {
+            pureblog_content_index_recover($error);
+            return;
+        }
         throw $error;
     }
 }
 
 function pureblog_content_index_rows(string $kind, bool $includeDrafts): array
 {
-    $database = pureblog_content_index_ensure();
-    $where = $includeDrafts ? 'kind=?' : "kind=? AND status='published'";
-    $order = $kind === 'post' ? 'timestamp DESC, slug' : 'title COLLATE NOCASE, slug';
-    $query = $database->prepare('SELECT source,data FROM content_index_entries WHERE ' . $where . ' ORDER BY ' . $order);
-    $query->execute([$kind]);
-    $root = $kind === 'post' ? PUREBLOG_POSTS_PATH : PUREBLOG_PAGES_PATH;
-    $records = [];
-    foreach ($query as $row) {
-        $record = json_decode($row['data'], true, 512, JSON_THROW_ON_ERROR);
-        $record['path'] = $root . '/' . $row['source'];
-        $records[] = $record;
-    }
-    return $records;
+    return pureblog_content_index_read(static function (PDO $database) use ($kind, $includeDrafts): array {
+        $where = $includeDrafts ? 'kind=?' : "kind=? AND status='published'";
+        $order = $kind === 'post' ? 'timestamp DESC, slug' : 'title COLLATE NOCASE, slug';
+        $query = $database->prepare('SELECT source,data FROM content_index_entries WHERE ' . $where . ' ORDER BY ' . $order);
+        $query->execute([$kind]);
+        $root = $kind === 'post' ? PUREBLOG_POSTS_PATH : PUREBLOG_PAGES_PATH;
+        $records = [];
+        foreach ($query as $row) {
+            $record = json_decode($row['data'], true, 512, JSON_THROW_ON_ERROR);
+            $record['path'] = $root . '/' . $row['source'];
+            $records[] = $record;
+        }
+        return $records;
+    });
 }
 
 function pureblog_content_index_by_slug(string $kind, string $slug, bool $includeDrafts): ?array
 {
-    $database = pureblog_content_index_ensure();
-    $sql = 'SELECT source,data FROM content_index_entries WHERE kind=? AND slug=?' . ($includeDrafts ? '' : " AND status='published'") .
-        ($kind === 'post' ? ' ORDER BY timestamp DESC, source LIMIT 1' : ' ORDER BY source LIMIT 1');
-    $query = $database->prepare($sql);
-    $query->execute([$kind, $slug]);
-    $row = $query->fetch(PDO::FETCH_ASSOC);
-    if (!is_array($row)) return null;
-    $record = json_decode($row['data'], true, 512, JSON_THROW_ON_ERROR);
-    $root = $kind === 'post' ? PUREBLOG_POSTS_PATH : PUREBLOG_PAGES_PATH;
-    $record['path'] = $root . '/' . $row['source'];
-    return $record;
+    return pureblog_content_index_read(static function (PDO $database) use ($kind, $slug, $includeDrafts): ?array {
+        $sql = 'SELECT source,data FROM content_index_entries WHERE kind=? AND slug=?' . ($includeDrafts ? '' : " AND status='published'") .
+            ($kind === 'post' ? ' ORDER BY timestamp DESC, source LIMIT 1' : ' ORDER BY source LIMIT 1');
+        $query = $database->prepare($sql);
+        $query->execute([$kind, $slug]);
+        $row = $query->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) return null;
+        $record = json_decode($row['data'], true, 512, JSON_THROW_ON_ERROR);
+        $root = $kind === 'post' ? PUREBLOG_POSTS_PATH : PUREBLOG_PAGES_PATH;
+        $record['path'] = $root . '/' . $row['source'];
+        return $record;
+    });
 }
 
 function pureblog_content_index_published_slug_exists(string $slug): bool
 {
     if ($slug === '') return false;
-    $query = pureblog_content_index_ensure()->prepare("SELECT 1 FROM content_index_entries WHERE slug=? AND status='published' LIMIT 1");
-    $query->execute([$slug]);
-    return $query->fetchColumn() !== false;
+    return pureblog_content_index_read(static function (PDO $database) use ($slug): bool {
+        $query = $database->prepare("SELECT 1 FROM content_index_entries WHERE slug=? AND status='published' LIMIT 1");
+        $query->execute([$slug]);
+        return $query->fetchColumn() !== false;
+    });
 }

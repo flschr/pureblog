@@ -145,6 +145,14 @@ try {
     pureblog_content_index_prepare_mutation();
     file_put_contents(PUREBLOG_POSTS_PATH . '/2026-11-23-recovered.md', "---\ntitle: Recovered\nslug: recovered\ndate: 2026-11-23 12:00\nstatus: published\ntags: []\n---\n\nRecovered after an interrupted mutation.\n");
     test_assert((get_post_by_slug('recovered', true)['title'] ?? '') === 'Recovered', 'An interrupted filesystem mutation did not trigger a self-healing index rebuild.');
+
+    $database = pureblog_content_index_database();
+    $database->exec("UPDATE content_index_entries SET data='not-json' WHERE kind='post' AND slug='writer'");
+    test_assert((get_post_by_slug('writer', true)['title'] ?? '') === 'Writer', 'Malformed projected JSON did not trigger a self-healing index rebuild.');
+    pureblog_content_index_reset_database();
+    foreach (['-wal', '-shm'] as $suffix) @unlink(pureblog_content_index_path() . $suffix);
+    file_put_contents(pureblog_content_index_path(), 'not a sqlite database');
+    test_assert((get_post_by_slug('writer', true)['title'] ?? '') === 'Writer', 'A corrupt SQLite content projection did not rebuild from Markdown.');
     get_all_posts(true, true);
     $cacheBefore = $GLOBALS['_pureblog_test_cache_clears'];
     $searchBefore = $GLOBALS['_pureblog_test_search_builds'];
