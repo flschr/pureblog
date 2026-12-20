@@ -64,7 +64,7 @@ $postMeta = file_get_contents(dirname(__DIR__) . '/includes/post-meta.php');
 upstream_396_assert(is_string($postMeta) && !str_contains($postMeta, 'PureComments') && !str_contains($postMeta, 'purecomments'), 'The PureComments embed was included.');
 
 $version = trim((string) file_get_contents(dirname(__DIR__) . '/VERSION'));
-upstream_396_assert($version === '3.9.6-plus.1', 'The Plus source identity does not name the integrated upstream baseline.');
+upstream_396_assert($version === '3.9.6-plus.2', 'The Plus source identity does not name the integrated upstream baseline.');
 
 $indexSource = (string) file_get_contents(dirname(__DIR__) . '/index.php');
 upstream_396_assert(str_contains($indexSource, '$pageParam = filter_var($_GET[\'page\'] ?? null'), 'Pagination cache keys still include arbitrary query parameters.');
