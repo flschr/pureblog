@@ -111,17 +111,14 @@ $cacheKey = md5(implode(':', [
 ]));
 
 $cacheFile = $cacheDir . '/' . $cacheKey . '.png';
+$cachePolicy = cache_policy('og');
 
-if (is_file($cacheFile) && is_readable($cacheFile)) {
+if (cache_file_is_fresh($cacheFile, $cachePolicy['ttl'])) {
     header('Content-Type: image/png');
     header('Content-Length: ' . (string) filesize($cacheFile));
     header('Cache-Control: public, max-age=86400');
     readfile($cacheFile);
     exit;
-}
-
-if (!is_dir($cacheDir)) {
-    @mkdir($cacheDir, 0755, true);
 }
 
 $width = 1360;
@@ -221,10 +218,10 @@ if (class_exists('Imagick')) {
         $image->annotateImage($draw, $textX, $siteY, 0, $cleanSiteTitle);
 
         $image->setImageFormat('png');
-        $image->writeImage($cacheFile);
         $blob = $image->getImageBlob();
         $image->destroy();
         $draw->destroy();
+        cache_store_file($cacheFile, $blob, $cachePolicy);
 
         header('Content-Type: image/png');
         header('Content-Length: ' . (string) strlen($blob));
@@ -342,10 +339,18 @@ if (function_exists('imagecreatetruecolor')) {
             imagestring($img, 4, $marginLeft, $height - 100, $cleanSiteTitle, $txCol);
         }
 
-        imagepng($img, $cacheFile);
-        header('Content-Type: image/png');
-        header('Cache-Control: public, max-age=86400');
+        ob_start();
         imagepng($img);
+        $blob = ob_get_clean();
+        imagedestroy($img);
+        if (!is_string($blob) || $blob === '') {
+            throw new RuntimeException('Open Graph image encoding failed.');
+        }
+        cache_store_file($cacheFile, $blob, $cachePolicy);
+        header('Content-Type: image/png');
+        header('Content-Length: ' . (string) strlen($blob));
+        header('Cache-Control: public, max-age=86400');
+        echo $blob;
         exit;
     }
 }
