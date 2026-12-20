@@ -6,7 +6,7 @@ Pure Blog Plus is the public CMS component maintained for
 [Kev Quirk](https://kevquirk.com), and retains Pure Blog's license, attribution,
 Markdown-first foundation, and mergeable upstream history.
 
-The current Plus line is based on Pure Blog 3.9.4 and extends it with the IndieWeb,
+The current Plus line is based on Pure Blog 3.9.6 and extends it with the IndieWeb,
 media, gallery, and optional GoToSocial capabilities required by fischr.org. The
 repository stays public so its fork history and component changes remain reviewable.
 It is not a separately supported distribution: there is no compatibility promise for
