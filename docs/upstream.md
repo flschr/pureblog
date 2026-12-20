@@ -38,7 +38,7 @@ updates requires an explicit review of the corresponding Plus owner before deplo
 - Tags used by the owning deployment retain the Pure Blog license and make the upstream
   relationship visible. They are source identities, not an in-app update channel.
 
-Plus source identities use versions such as `3.9.4-plus.1`, which identify both the integrated
+Plus source identities use versions such as `3.9.6-plus.1`, which identify both the integrated
 Pure Blog baseline and the component revision. Pure Blog releases are integration inputs and
 are never applied directly to production. The fischr.org deployment records the exact
 component commit it verifies and installs.
