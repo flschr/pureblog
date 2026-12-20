@@ -35,7 +35,11 @@ as incoming verification. Discovery asks for HTML while the form POST asks for a
 response, so content-negotiating receivers do not redirect the background worker to a browser
 status page. Every `2xx` endpoint response counts as successful delivery. A `404` or `410`
 from the target or its advertised endpoint records the receiver as unsupported without retry;
-other non-`2xx` responses remain delivery failures.
+other non-`2xx` responses remain delivery failures. If a target body exceeds the discovery
+size boundary, the already bounded prefix and HTTP `Link` headers are still inspected. A
+target with no endpoint in either location is recorded as unsupported instead of being
+retried, as is the non-standard HTTP `999` block returned by LinkedIn. Network and TLS errors
+remain visible failures; certificate validation is never relaxed.
 
 The private incoming inbox and outgoing delivery status are available under **Admin →
 Webmentions**. Failed, queued, successful, and unsupported deliveries remain local and can
