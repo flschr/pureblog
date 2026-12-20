@@ -1,4 +1,6 @@
 # Include this inside the server block for a Pure Blog Plus installation.
+location = /tests { deny all; return 404; }
+location ^~ /tests/ { deny all; return 404; }
 location ^~ /data/ { deny all; return 404; }
 location ^~ /config/ { deny all; return 404; }
 location ^~ /cache/ { deny all; return 404; }

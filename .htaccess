@@ -22,6 +22,7 @@ RewriteEngine On
 RewriteRule ^sitemap\.xml$ sitemap.php [L,QSA]
 
 # Block access to sensitive directories and files
+RewriteRule ^tests(?:/|$) - [F,L,NC]
 RewriteRule ^config/ - [F,L]
 RewriteRule ^data/ - [F,L]
 RewriteRule ^cache/ - [F,L]
