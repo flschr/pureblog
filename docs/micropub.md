@@ -34,6 +34,15 @@ admin editor can preserve them. This includes replies, likes, reposts, bookmarks
 values, syndication URLs, and image/audio/video properties. SQLite contains credentials
 and operational state, never a second copy of editorial content.
 
+Micropub content is untrusted even when a client has the `create` scope. Structured HTML is
+reduced to a strict formatting and media allowlist before storage and is checked again when
+rendered, including for content created before that rule existed. String content keeps its
+Markdown representation but renders through Parsedown safe mode and the same final HTML
+allowlist. Scriptable elements, forms, event attributes, active URL schemes, inline styles,
+iframes, SVG, and MathML are not accepted. Raw HTML in posts written through the authenticated
+admin editor remains an explicit trusted-author capability and does not use this Micropub
+policy.
+
 Relationship metadata is rendered from that same stored representation. Replies, likes,
 reposts, and bookmarks expose their corresponding Microformats2 link classes; RSVP values
 are validated and rendered as `p-rsvp`. Those links consequently participate in the normal

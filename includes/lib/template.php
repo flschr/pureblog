@@ -9,10 +9,13 @@ declare(strict_types=1);
 function render_markdown(string $markdown, array $context = []): string
 {
     $markdown = filter_content($markdown, $context);
-    $parsedown = get_markdown_parser();
+    $parsedown = get_markdown_parser(!empty($context['safe_mode']));
 
     $html = $parsedown->text($markdown);
     $html = apply_filter('on_render_markdown', $html, $context);
+    if (!empty($context['sanitize_html'])) {
+        $html = micropub_sanitize_html($html);
+    }
     $html = plus_enhance_media_html($html);
     $html = add_lazy_loading_to_images($html);
 
@@ -27,7 +30,8 @@ function post_is_note(array $post): bool
 function render_post_content(array $post): string
 {
     $content = (string) ($post['content'] ?? '');
-    if (($post['micropub_content_format'] ?? '') === 'text') {
+    $contentFormat = (string) ($post['micropub_content_format'] ?? '');
+    if ($contentFormat === 'text') {
         $paragraphs = preg_split('/\n{2,}/', trim($content)) ?: [];
         $rendered = implode("\n", array_map(
             static fn(string $paragraph): string => '<p>' . nl2br(e($paragraph), false) . '</p>',
@@ -35,7 +39,12 @@ function render_post_content(array $post): string
         ));
         return render_post_relationships($post) . $rendered;
     }
-    return render_post_relationships($post) . render_markdown($content, ['post_title' => (string) ($post['title'] ?? '')]);
+    $context = ['post_title' => (string) ($post['title'] ?? '')];
+    if (in_array($contentFormat, ['html', 'markdown'], true)) {
+        $context['safe_mode'] = $contentFormat === 'markdown';
+        $context['sanitize_html'] = true;
+    }
+    return render_post_relationships($post) . render_markdown($content, $context);
 }
 
 function render_post_relationships(array $post): string
@@ -124,11 +133,12 @@ function add_lazy_loading_to_images(string $html): string
     }, $html) ?? $html;
 }
 
-function get_markdown_parser(): object
+function get_markdown_parser(bool $safeMode = false): object
 {
-    static $parsedown = null;
-    if ($parsedown !== null) {
-        return $parsedown;
+    static $parsedown = [];
+    $key = $safeMode ? 'safe' : 'trusted';
+    if (isset($parsedown[$key])) {
+        return $parsedown[$key];
     }
 
     require_once PUREBLOG_BASE_PATH . '/lib/Parsedown.php';
@@ -140,15 +150,16 @@ function get_markdown_parser(): object
     }
 
     if (class_exists('ParsedownPureblog')) {
-        $parsedown = new ParsedownPureblog();
+        $parser = new ParsedownPureblog();
     } elseif (class_exists('ParsedownExtra')) {
-        $parsedown = new ParsedownExtra();
+        $parser = new ParsedownExtra();
     } else {
-        $parsedown = new Parsedown();
+        $parser = new Parsedown();
     }
-    $parsedown->setSafeMode(false);
+    $parser->setSafeMode($safeMode);
+    $parsedown[$key] = $parser;
 
-    return $parsedown;
+    return $parser;
 }
 
 // ---------------------------------------------------------------------------

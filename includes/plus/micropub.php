@@ -135,6 +135,223 @@ function micropub_string_values(array $properties, string $name): array
     return array_values(array_filter((array) ($properties[$name] ?? []), 'is_string'));
 }
 
+function micropub_sanitize_url_attribute(string $value, bool $allowMailto = false, bool $allowFragment = false): ?string
+{
+    $value = trim(html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    if ($value === '') {
+        return null;
+    }
+    if (preg_match('/[\x00-\x1F\x7F]/u', $value)) {
+        return null;
+    }
+    $compact = preg_replace('/\s+/u', '', $value) ?? $value;
+    if ($allowFragment && str_starts_with($compact, '#')) {
+        return preg_match('/^#[A-Za-z0-9._:-]{1,200}$/', $compact) ? $compact : null;
+    }
+    if (str_starts_with($compact, '//')) {
+        return null;
+    }
+    $parts = parse_url($compact);
+    if ($parts === false) {
+        return null;
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    $allowedSchemes = $allowMailto ? ['http', 'https', 'mailto'] : ['http', 'https'];
+    if ($scheme !== '' && !in_array($scheme, $allowedSchemes, true)) {
+        return null;
+    }
+    if ($scheme === '' && preg_match('/^[A-Za-z][A-Za-z0-9+.-]*:/', $compact)) {
+        return null;
+    }
+    return $value;
+}
+
+function micropub_sanitize_html(string $html): string
+{
+    if ($html === '') {
+        return '';
+    }
+    if (!class_exists(DOMDocument::class)) {
+        return htmlspecialchars($html, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+    }
+
+    $allowedTags = array_fill_keys([
+        'a', 'audio', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'figcaption',
+        'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'ins', 'li',
+        'ol', 'p', 'pre', 's', 'source', 'span', 'strong', 'table', 'tbody', 'td', 'th',
+        'thead', 'time', 'tr', 'u', 'ul', 'video',
+    ], true);
+    $discardTags = array_fill_keys([
+        'base', 'button', 'canvas', 'embed', 'form', 'iframe', 'input', 'link', 'math',
+        'meta', 'noscript', 'object', 'option', 'script', 'select', 'style', 'svg',
+        'template', 'textarea',
+    ], true);
+    $tagAttributes = [
+        'a' => ['href', 'rel'],
+        'audio' => ['controls', 'loop', 'muted', 'preload', 'src'],
+        'blockquote' => ['cite'],
+        'img' => ['alt', 'height', 'loading', 'src', 'title', 'width'],
+        'li' => ['value'],
+        'ol' => ['reversed', 'start', 'type'],
+        'source' => ['src', 'type'],
+        'td' => ['colspan', 'rowspan'],
+        'th' => ['colspan', 'rowspan', 'scope'],
+        'time' => ['datetime'],
+        'video' => ['controls', 'height', 'loop', 'muted', 'playsinline', 'poster', 'preload', 'src', 'width'],
+    ];
+    $globalAttributes = ['class', 'dir', 'lang', 'title'];
+    $booleanAttributes = ['controls', 'loop', 'muted', 'playsinline', 'reversed'];
+
+    $document = new DOMDocument('1.0', 'UTF-8');
+    $previousErrors = libxml_use_internal_errors(true);
+    try {
+        $loaded = $document->loadHTML(
+            '<?xml encoding="utf-8" ?><div data-micropub-sanitizer-root="1">' . $html . '</div>',
+            LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD | LIBXML_NONET
+        );
+    } finally {
+        libxml_clear_errors();
+        libxml_use_internal_errors($previousErrors);
+    }
+    if (!$loaded) {
+        return htmlspecialchars($html, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+    }
+    $xpath = new DOMXPath($document);
+    $root = $xpath->query('//*[@data-micropub-sanitizer-root="1"]')->item(0);
+    if (!$root instanceof DOMElement) {
+        return htmlspecialchars($html, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+    }
+
+    $sanitizeNode = function (DOMNode $node) use (&$sanitizeNode, $allowedTags, $discardTags, $tagAttributes, $globalAttributes, $booleanAttributes): void {
+        foreach (iterator_to_array($node->childNodes) as $child) {
+            if ($child instanceof DOMComment || $child instanceof DOMProcessingInstruction) {
+                $node->removeChild($child);
+                continue;
+            }
+            if ($child instanceof DOMElement) {
+                $sanitizeNode($child);
+            }
+        }
+        if (!$node instanceof DOMElement || $node->hasAttribute('data-micropub-sanitizer-root')) {
+            return;
+        }
+
+        $tag = strtolower($node->tagName);
+        if (isset($discardTags[$tag])) {
+            $node->parentNode?->removeChild($node);
+            return;
+        }
+        if (!isset($allowedTags[$tag])) {
+            $parent = $node->parentNode;
+            if ($parent !== null) {
+                while ($node->firstChild !== null) {
+                    $parent->insertBefore($node->firstChild, $node);
+                }
+                $parent->removeChild($node);
+            }
+            return;
+        }
+
+        $allowedAttributes = array_fill_keys(array_merge($globalAttributes, $tagAttributes[$tag] ?? []), true);
+        foreach (iterator_to_array($node->attributes) as $attribute) {
+            $name = strtolower($attribute->name);
+            $value = $attribute->value;
+            if (!isset($allowedAttributes[$name])) {
+                $node->removeAttributeNode($attribute);
+                continue;
+            }
+            if (in_array($name, ['href', 'cite'], true)) {
+                $safe = micropub_sanitize_url_attribute($value, $name === 'href', $name === 'href');
+                if ($safe === null) {
+                    $node->removeAttribute($name);
+                } else {
+                    $node->setAttribute($name, $safe);
+                }
+                continue;
+            }
+            if (in_array($name, ['src', 'poster'], true)) {
+                $safe = micropub_sanitize_url_attribute($value);
+                if ($safe === null) {
+                    $node->removeAttribute($name);
+                } else {
+                    $node->setAttribute($name, $safe);
+                }
+                continue;
+            }
+            if ($name === 'class') {
+                $classes = array_values(array_filter(
+                    preg_split('/\s+/u', trim($value)) ?: [],
+                    static fn(string $class): bool => preg_match('/^[A-Za-z0-9_-]{1,64}$/', $class) === 1
+                ));
+                $classes = array_slice(array_unique($classes), 0, 12);
+                $classes === [] ? $node->removeAttribute($name) : $node->setAttribute($name, implode(' ', $classes));
+                continue;
+            }
+            if (in_array($name, ['width', 'height', 'colspan', 'rowspan'], true)) {
+                $number = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 8192]]);
+                $number === false ? $node->removeAttribute($name) : $node->setAttribute($name, (string) $number);
+                continue;
+            }
+            if (in_array($name, ['start', 'value'], true)) {
+                filter_var($value, FILTER_VALIDATE_INT) === false ? $node->removeAttribute($name) : $node->setAttribute($name, (string) ((int) $value));
+                continue;
+            }
+            if ($name === 'loading' && !in_array(strtolower($value), ['eager', 'lazy'], true)) {
+                $node->removeAttribute($name);
+                continue;
+            }
+            if ($name === 'preload' && !in_array(strtolower($value), ['auto', 'metadata', 'none'], true)) {
+                $node->removeAttribute($name);
+                continue;
+            }
+            if ($name === 'dir' && !in_array(strtolower($value), ['auto', 'ltr', 'rtl'], true)) {
+                $node->removeAttribute($name);
+                continue;
+            }
+            if ($name === 'lang' && !preg_match('/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/', $value)) {
+                $node->removeAttribute($name);
+                continue;
+            }
+            if ($name === 'scope' && !in_array(strtolower($value), ['col', 'colgroup', 'row', 'rowgroup'], true)) {
+                $node->removeAttribute($name);
+                continue;
+            }
+            if ($name === 'type') {
+                $valid = $tag === 'ol'
+                    ? in_array($value, ['1', 'a', 'A', 'i', 'I'], true)
+                    : preg_match('#^(?:audio|image|video)/[A-Za-z0-9.+-]{1,80}$#', $value) === 1;
+                if (!$valid) {
+                    $node->removeAttribute($name);
+                }
+                continue;
+            }
+            if ($name === 'rel') {
+                $tokens = array_values(array_intersect(
+                    preg_split('/\s+/u', strtolower(trim($value))) ?: [],
+                    ['alternate', 'author', 'bookmark', 'external', 'help', 'license', 'me', 'nofollow', 'noopener', 'noreferrer', 'tag']
+                ));
+                $tokens = array_values(array_unique(array_merge($tokens, ['noopener', 'noreferrer'])));
+                $node->setAttribute($name, implode(' ', $tokens));
+                continue;
+            }
+            if (in_array($name, $booleanAttributes, true)) {
+                $node->setAttribute($name, $name);
+                continue;
+            }
+            if (mb_strlen($value) > 2000) {
+                $node->setAttribute($name, mb_substr($value, 0, 2000));
+            }
+        }
+    };
+    $sanitizeNode($root);
+
+    $sanitized = '';
+    foreach ($root->childNodes as $child) {
+        $sanitized .= $document->saveHTML($child);
+    }
+    return $sanitized;
+}
+
 function micropub_content_value(array $properties): array
 {
     $value = $properties['content'][0] ?? '';
@@ -142,7 +359,7 @@ function micropub_content_value(array $properties): array
         return [$value, 'markdown'];
     }
     if (is_array($value) && isset($value['html']) && is_string($value['html'])) {
-        return [$value['html'], 'html'];
+        return [micropub_sanitize_html($value['html']), 'html'];
     }
     return ['', 'markdown'];
 }

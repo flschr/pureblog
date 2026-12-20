@@ -57,6 +57,44 @@ try {
     micropub_test_assert(micropub_config()['post-types'] === micropub_supported_post_types(), 'Supported post types were not advertised.');
     micropub_test_assert(in_array(['type' => 'bookmark', 'name' => 'Bookmark'], micropub_supported_post_types(), true), 'Bookmark support was not advertised.');
 
+    $hostileHtmlPost = micropub_properties_to_post([
+        'name' => ['Untrusted HTML'],
+        'content' => [[
+            'html' => '<p class="lead">Allowed <a href="https://example.test/">link</a></p>'
+                . '<script>window.pureblogOwned = true</script>'
+                . '<img src="https://example.test/image.jpg" onerror="window.pureblogOwned = true">'
+                . '<a href="java&#x09;script:window.pureblogOwned=true">unsafe link</a>'
+                . '<svg><script>window.pureblogOwned = true</script></svg>'
+                . '<form action="/admin/edit-post.php"><button>overwrite</button></form>',
+        ]],
+    ]);
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlPost['content']), '<script'), 'Micropub HTML retained a script element in storage.');
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlPost['content']), 'onerror'), 'Micropub HTML retained an event handler in storage.');
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlPost['content']), 'javascript:'), 'Micropub HTML retained an active URL in storage.');
+    micropub_test_assert(str_contains($hostileHtmlPost['content'], '<p class="lead">'), 'Micropub HTML sanitization removed allowed formatting.');
+    micropub_test_assert(str_contains($hostileHtmlPost['content'], 'href="https://example.test/"'), 'Micropub HTML sanitization removed an allowed HTTPS link.');
+    $hostileHtmlRendered = render_post_content($hostileHtmlPost);
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlRendered), '<script'), 'Stored Micropub HTML rendered an active script element.');
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlRendered), 'onerror'), 'Stored Micropub HTML rendered an event handler.');
+    micropub_test_assert(!str_contains(strtolower($hostileHtmlRendered), 'javascript:'), 'Stored Micropub HTML rendered an active URL.');
+    $legacyHostileHtmlRendered = render_post_content(array_replace($hostileHtmlPost, [
+        'content' => '<p>Legacy</p><script>window.pureblogOwned = true</script><img src="https://example.test/image.jpg" onerror="window.pureblogOwned = true">',
+    ]));
+    micropub_test_assert(!str_contains(strtolower($legacyHostileHtmlRendered), '<script'), 'Previously stored Micropub HTML rendered an active script element.');
+    micropub_test_assert(!str_contains(strtolower($legacyHostileHtmlRendered), 'onerror'), 'Previously stored Micropub HTML rendered an event handler.');
+
+    $hostileMarkdownPost = micropub_properties_to_post([
+        'name' => ['Untrusted Markdown'],
+        'content' => ['**Allowed** [unsafe](javascript:window.pureblogOwned=true)'
+            . '<script>window.pureblogOwned = true</script>'
+            . '<form action="/admin/edit-post.php"><button>overwrite</button></form>'],
+    ]);
+    $hostileMarkdownRendered = render_post_content($hostileMarkdownPost);
+    micropub_test_assert(str_contains($hostileMarkdownRendered, '<strong>Allowed</strong>'), 'Safe Micropub Markdown formatting was lost.');
+    micropub_test_assert(!str_contains(strtolower($hostileMarkdownRendered), '<script'), 'Micropub Markdown rendered an active raw HTML script.');
+    micropub_test_assert(!str_contains(strtolower($hostileMarkdownRendered), '<form'), 'Micropub Markdown rendered an active raw HTML form.');
+    micropub_test_assert(!str_contains(strtolower($hostileMarkdownRendered), 'javascript:'), 'Micropub Markdown rendered an active link URL.');
+
     $note = micropub_properties_to_post([
         'content' => ['A short untitled note'],
         'category' => ['notes'],

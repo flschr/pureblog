@@ -64,16 +64,18 @@ $postMeta = file_get_contents(dirname(__DIR__) . '/includes/post-meta.php');
 upstream_396_assert(is_string($postMeta) && !str_contains($postMeta, 'PureComments') && !str_contains($postMeta, 'purecomments'), 'The PureComments embed was included.');
 
 $version = trim((string) file_get_contents(dirname(__DIR__) . '/VERSION'));
-upstream_396_assert($version === '3.9.6-plus.2', 'The Plus source identity does not name the integrated upstream baseline.');
+upstream_396_assert($version === '3.9.6-plus.3', 'The Plus source identity does not name the integrated upstream baseline.');
 
 $indexSource = (string) file_get_contents(dirname(__DIR__) . '/index.php');
-upstream_396_assert(str_contains($indexSource, '$pageParam = filter_var($_GET[\'page\'] ?? null'), 'Pagination cache keys still include arbitrary query parameters.');
+upstream_396_assert(str_contains($indexSource, 'cache_page_request_key($requestPathWithSlash, $_GET)'), 'Public page cache keys are not canonicalized by the bounded query contract.');
 upstream_396_assert(str_contains($indexSource, 'if (!$tagPosts) {'), 'Empty tag archives do not return a missing response.');
 upstream_396_assert(!str_contains($indexSource, "require __DIR__ . '/api.php'"), 'The upstream generic API route was restored.');
 
 $ogImageSource = (string) file_get_contents(dirname(__DIR__) . '/og-image.php');
 upstream_396_assert(str_contains($ogImageSource, '!in_array($type, [\'\', \'home\', \'post\', \'page\'], true)'), 'Open Graph image types are not allowlisted.');
 upstream_396_assert(str_contains($ogImageSource, 'mb_strlen($slug) > 200'), 'Open Graph image slugs are not length-bounded.');
+upstream_396_assert(str_contains($ogImageSource, "cache_policy('og')"), 'Open Graph image caching is not capacity-bounded.');
+upstream_396_assert(!str_contains($ogImageSource, 'writeImage($cacheFile)'), 'Open Graph images bypass atomic cache storage.');
 
 foreach (['page.php', 'post.php'] as $publicTemplate) {
     $templateSource = (string) file_get_contents(dirname(__DIR__) . '/' . $publicTemplate);

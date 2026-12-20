@@ -16,10 +16,9 @@ if ($bp !== '' && str_starts_with($requestUriPath, $bp)) {
 $requestPath = trim(rawurldecode($requestUriPath), '/');
 $requestPathWithSlash = $requestPath === '' ? '/' : ('/' . $requestPath);
 
-$pageParam = filter_var($_GET['page'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 2]]);
-$cacheKey = $pageParam !== false && $pageParam !== null ? $requestPathWithSlash . '?page=' . $pageParam : $requestPathWithSlash;
-if (!cache_should_bypass($config)) {
-    $cached = cache_read($cacheKey);
+$cacheKey = cache_page_request_key($requestPathWithSlash, $_GET);
+if ($cacheKey !== null && !cache_should_bypass($config)) {
+    $cached = cache_read($cacheKey, cache_policy('page')['ttl']);
     if ($cached !== null) {
         echo $cached;
         exit;

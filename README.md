@@ -96,6 +96,12 @@ disable PHP hooks, includes, routes, and layouts from mutable configuration and 
 directories. A reviewed, read-only integration hook can then be supplied explicitly via
 `PUREBLOG_RUNTIME_HOOKS_PATH`.
 
+The built-in public page cache accepts only queryless requests or the bounded canonical
+`page` parameter. HTML/feed and generated Open Graph entries have hard age, individual-entry,
+file-count, and total-byte ceilings and are published atomically. Open Graph generation accepts
+only existing content slugs. Cache write or quota failures never replace the response with a
+retry loop; the current request is served without persisting the generated entry.
+
 ## Content
 Posts live in `content/posts` and pages live in `content/pages`. New admin and Micropub
 uploads share the selected media provider. The default stores public files under
