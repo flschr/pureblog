@@ -59,6 +59,30 @@ try {
         'Terminal-target migration changed the wrong delivery states.'
     );
 
+    $discoveryLegacy = new PDO('sqlite::memory:');
+    $discoveryLegacy->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $discoveryLegacy->exec(
+        "CREATE TABLE plus_webmention_deliveries ("
+        . "id INTEGER PRIMARY KEY,endpoint_url TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,"
+        . "last_http_status INTEGER,last_error TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL);"
+        . "INSERT INTO plus_webmention_deliveries VALUES "
+        . "(1,'','failed',NULL,'Webmention response is too large.',1),"
+        . "(2,'','failed',NULL,'Destination returned HTTP 999.',1),"
+        . "(3,'','failed',NULL,'SSL: certificate subject name does not match target hostname',1),"
+        . "(4,'https://target.example/webmention','failed',NULL,'Webmention response is too large.',1)"
+    );
+    $GLOBALS['_pureblog_plus_migrations']['0017_webmention_discovery_terminal_status']($discoveryLegacy);
+    $discoveryStatuses = $discoveryLegacy->query('SELECT id,status,last_http_status FROM plus_webmention_deliveries ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    sender_test_assert(
+        $discoveryStatuses === [
+            ['id' => 1, 'status' => 'unsupported', 'last_http_status' => null],
+            ['id' => 2, 'status' => 'unsupported', 'last_http_status' => 999],
+            ['id' => 3, 'status' => 'failed', 'last_http_status' => null],
+            ['id' => 4, 'status' => 'failed', 'last_http_status' => null],
+        ],
+        'Discovery migration changed retryable or endpoint response failures.'
+    );
+
     sender_test_assert(!is_dir(PUREBLOG_PLUS_DATA_PATH), 'Webmention sender initialized storage eagerly.');
     sender_test_assert(
         webmention_sender_request_headers('GET')[0] === 'Accept: text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
@@ -67,6 +91,28 @@ try {
     sender_test_assert(
         webmention_sender_request_headers('POST')[0] === 'Accept: application/json, text/plain;q=0.9, */*;q=0.1',
         'Webmention delivery still asks for a browser HTML response.'
+    );
+    $boundedResult = webmention_sender_request_result(
+        200,
+        ['content-type' => 'text/html', 'link' => '</webmention>; rel=webmention'],
+        '<link rel="webmention" href="/html-webmention">',
+        'https://large.example/post',
+        false,
+        true,
+        'Failed writing body'
+    );
+    sender_test_assert(
+        ($boundedResult['ok'] ?? false)
+            && ($boundedResult['truncated'] ?? false)
+            && $boundedResult['body'] === '<link rel="webmention" href="/html-webmention">'
+            && $boundedResult['headers']['link'] === '</webmention>; rel=webmention',
+        'Bounded target response discarded its safe prefix or headers.'
+    );
+    $boundedBody = 'first';
+    sender_test_assert(
+        webmention_sender_append_bounded_body($boundedBody, '-second', 8) === 0
+            && $boundedBody === 'first-se',
+        'Bounded target reader did not retain exactly the permitted response prefix.'
     );
     sender_test_assert(webmention_sender_schedule_content('post', [
         'title' => 'Empty', 'slug' => 'empty', 'status' => 'published', 'content' => 'No external link.',
@@ -100,6 +146,34 @@ try {
     sender_test_assert(
         webmention_sender_discover_endpoint('https://target.example/article', $headerResponse) === 'https://target.example/header-endpoint?token=1',
         'HTTP Link header did not take precedence during discovery.'
+    );
+    $largeHeaderResponse = static fn(string $url): array => [
+        'ok' => true,
+        'status' => 200,
+        'headers' => ['link' => '</large-header-endpoint>; rel=webmention'],
+        'content_type' => 'text/html',
+        'body' => '<p>Bounded prefix</p>',
+        'url' => $url,
+        'truncated' => true,
+        'error' => 'Webmention response is too large.',
+    ];
+    sender_test_assert(
+        webmention_sender_discover_endpoint('https://large.example/article', $largeHeaderResponse) === 'https://large.example/large-header-endpoint',
+        'A Link header was discarded when the target body reached its size boundary.'
+    );
+    $largeHtmlResponse = static fn(string $url): array => [
+        'ok' => true,
+        'status' => 200,
+        'headers' => [],
+        'content_type' => 'text/html',
+        'body' => '<head><link rel="webmention" href="/large-html-endpoint"></head>',
+        'url' => $url,
+        'truncated' => true,
+        'error' => 'Webmention response is too large.',
+    ];
+    sender_test_assert(
+        webmention_sender_discover_endpoint('https://large.example/article', $largeHtmlResponse) === 'https://large.example/large-html-endpoint',
+        'An endpoint in the bounded HTML prefix was discarded.'
     );
     sender_test_assert(
         webmention_sender_link_header_endpoint('</endpoint>; rel=webmention', 'https://target.example/article') === 'https://target.example/endpoint',
@@ -172,6 +246,67 @@ try {
     webmention_sender_deliver((int) $unsupported['id'], $noEndpointResponse, $poster, 1030);
     sender_test_assert(webmention_sender_get((int) $unsupported['id'])['status'] === 'unsupported', 'Missing endpoint was not recorded.');
 
+    webmention_sender_schedule_targets('http://localhost/source', ['https://large.example/no-endpoint'], 1030);
+    $largeUnsupported = array_values(array_filter(webmention_sender_list(), static fn(array $item): bool => $item['target_url'] === 'https://large.example/no-endpoint'))[0];
+    $largeNoEndpointResponse = static fn(string $url): array => [
+        'ok' => true,
+        'status' => 200,
+        'headers' => [],
+        'content_type' => 'text/html',
+        'body' => '<p>No endpoint in the bounded prefix</p>',
+        'url' => $url,
+        'truncated' => true,
+        'error' => 'Webmention response is too large.',
+    ];
+    webmention_sender_deliver((int) $largeUnsupported['id'], $largeNoEndpointResponse, static function (): array {
+        throw new RuntimeException('An oversized target without an endpoint reached delivery.');
+    }, 1031);
+    $largeUnsupportedDelivery = webmention_sender_get((int) $largeUnsupported['id']);
+    sender_test_assert(
+        $largeUnsupportedDelivery['status'] === 'unsupported'
+            && $largeUnsupportedDelivery['last_error'] === 'Webmention response is too large.',
+        'A bounded target without a discoverable endpoint remained failed.'
+    );
+
+    webmention_sender_schedule_targets('http://localhost/source', ['https://linkedin.example/profile'], 1031);
+    $blockedTarget = array_values(array_filter(webmention_sender_list(), static fn(array $item): bool => $item['target_url'] === 'https://linkedin.example/profile'))[0];
+    $blockedTargetResponse = static fn(): array => [
+        'ok' => false,
+        'status' => 999,
+        'headers' => [],
+        'content_type' => 'text/html',
+        'body' => '',
+        'error' => 'Destination returned HTTP 999.',
+    ];
+    webmention_sender_deliver((int) $blockedTarget['id'], $blockedTargetResponse, static function (): array {
+        throw new RuntimeException('A blocked target reached delivery.');
+    }, 1032);
+    $blockedTargetDelivery = webmention_sender_get((int) $blockedTarget['id']);
+    sender_test_assert(
+        $blockedTargetDelivery['status'] === 'unsupported' && (int) $blockedTargetDelivery['last_http_status'] === 999,
+        'A permanent HTTP 999 discovery block remained failed.'
+    );
+
+    webmention_sender_schedule_targets('http://localhost/source', ['https://tls-error.example/post'], 1032);
+    $tlsTarget = array_values(array_filter(webmention_sender_list(), static fn(array $item): bool => $item['target_url'] === 'https://tls-error.example/post'))[0];
+    $tlsErrorResponse = static fn(): array => [
+        'ok' => false,
+        'status' => 0,
+        'headers' => [],
+        'content_type' => '',
+        'body' => '',
+        'error' => 'SSL: certificate subject name does not match target hostname',
+    ];
+    try {
+        webmention_sender_deliver((int) $tlsTarget['id'], $tlsErrorResponse, $poster, 1033);
+        throw new RuntimeException('A TLS discovery error was accepted.');
+    } catch (RuntimeException) {
+    }
+    sender_test_assert(
+        webmention_sender_get((int) $tlsTarget['id'])['status'] === 'failed',
+        'A TLS discovery error was hidden as unsupported.'
+    );
+
     webmention_sender_schedule_targets('http://localhost/source', ['https://gone-target.example/post'], 1031);
     $goneTarget = array_values(array_filter(webmention_sender_list(), static fn(array $item): bool => $item['target_url'] === 'https://gone-target.example/post'))[0];
     $goneTargetResponse = static fn(string $url, string $method, array $form, int $limit): array => [
@@ -237,7 +372,7 @@ try {
         $deliveryAfterFailure['status'] === 'failed' && (int) $deliveryAfterFailure['delivered_at'] === 1013,
         'A later failure erased the proof of an earlier successful delivery.'
     );
-    sender_test_assert(webmention_sender_failure_count() === 2, 'Current delivery failures were not derived from delivery lifecycle state.');
+    sender_test_assert(webmention_sender_failure_count() === 3, 'Current delivery failures were not derived from delivery lifecycle state.');
 
     $rescheduled = webmention_sender_schedule_content('post', [
         'title' => 'Source', 'slug' => 'source', 'status' => 'published', 'content' => 'No links remain.',

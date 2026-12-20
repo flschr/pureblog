@@ -60,6 +60,18 @@ plus_register_migration('0016_webmention_terminal_status', static function (PDO 
     $update->execute([time()]);
 });
 
+plus_register_migration('0017_webmention_discovery_terminal_status', static function (PDO $database): void {
+    $update = $database->prepare(
+        "UPDATE plus_webmention_deliveries SET status='unsupported',"
+        . "last_http_status=CASE "
+        . "WHEN last_error='Destination returned HTTP 999.' THEN 999 "
+        . "ELSE last_http_status END,updated_at=? "
+        . "WHERE status='failed' AND endpoint_url='' AND last_error IN "
+        . "('Webmention response is too large.','Destination returned HTTP 999.')"
+    );
+    $update->execute([time()]);
+});
+
 final class WebmentionUnsupportedTargetException extends RuntimeException
 {
     public function __construct(string $message, private ?int $httpStatus = null)
@@ -357,6 +369,50 @@ function webmention_sender_request_headers(string $method): array
     return [$accept, 'User-Agent: PureBlog-Plus-Webmention'];
 }
 
+function webmention_sender_request_result(
+    int $status,
+    array $headers,
+    string $body,
+    string $url,
+    bool $completed,
+    bool $truncated,
+    string $error
+): array {
+    $successful = $status >= 200 && $status < 300;
+    $result = [
+        'ok' => $successful,
+        'status' => $status,
+        'body' => $body,
+        'headers' => $headers,
+        'content_type' => strtolower((string) ($headers['content-type'] ?? '')),
+        'url' => $url,
+        'error' => $successful ? '' : 'Destination returned HTTP ' . $status . '.',
+    ];
+    if ($truncated) {
+        $result['truncated'] = true;
+        $result['error'] = 'Webmention response is too large.';
+        return $result;
+    }
+    if (!$completed) {
+        $result['ok'] = false;
+        $result['error'] = $error !== '' ? $error : 'Webmention request failed.';
+    }
+    return $result;
+}
+
+function webmention_sender_append_bounded_body(string &$body, string $chunk, int $maximumBytes): int
+{
+    if (strlen($body) + strlen($chunk) <= $maximumBytes) {
+        $body .= $chunk;
+        return strlen($chunk);
+    }
+    $remaining = max(0, $maximumBytes - strlen($body));
+    if ($remaining > 0) {
+        $body .= substr($chunk, 0, $remaining);
+    }
+    return 0;
+}
+
 function webmention_sender_safe_request(string $url, string $method = 'GET', array $form = [], int $maximumBytes = 1048576): array
 {
     if (!function_exists('curl_init')) {
@@ -402,12 +458,11 @@ function webmention_sender_safe_request(string $url, string $method = 'GET', arr
             return strlen($line);
         },
         CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$body, &$tooLarge, $maximumBytes): int {
-            if (strlen($body) + strlen($chunk) > $maximumBytes) {
+            $written = webmention_sender_append_bounded_body($body, $chunk, $maximumBytes);
+            if ($written === 0 && $chunk !== '') {
                 $tooLarge = true;
-                return 0;
             }
-            $body .= $chunk;
-            return strlen($chunk);
+            return $written;
         },
     ];
     if (strtoupper($method) === 'POST') {
@@ -421,21 +476,7 @@ function webmention_sender_safe_request(string $url, string $method = 'GET', arr
     $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
     $error = curl_error($handle);
     unset($handle);
-    if ($tooLarge) {
-        return ['ok' => false, 'status' => $status, 'error' => 'Webmention response is too large.'];
-    }
-    if ($completed !== true) {
-        return ['ok' => false, 'status' => $status, 'error' => $error ?: 'Webmention request failed.'];
-    }
-    return [
-        'ok' => $status >= 200 && $status < 300,
-        'status' => $status,
-        'body' => $body,
-        'headers' => $headers,
-        'content_type' => strtolower((string) ($headers['content-type'] ?? '')),
-        'url' => $url,
-        'error' => $status >= 200 && $status < 300 ? '' : 'Destination returned HTTP ' . $status . '.',
-    ];
+    return webmention_sender_request_result($status, $headers, $body, $url, $completed === true, $tooLarge, $error);
 }
 
 function webmention_sender_fetch_target(string $targetUrl, ?callable $requester = null): array
@@ -534,7 +575,7 @@ function webmention_sender_discover_endpoint(string $targetUrl, ?callable $reque
     if (!($response['ok'] ?? false)) {
         $status = (int) ($response['status'] ?? 0);
         $error = (string) ($response['error'] ?? 'Unable to fetch Webmention target.');
-        if (in_array($status, [404, 410], true)) {
+        if (in_array($status, [404, 410, 999], true)) {
             throw new WebmentionUnsupportedTargetException($error, $status);
         }
         throw new RuntimeException($error);
@@ -544,6 +585,11 @@ function webmention_sender_discover_endpoint(string $targetUrl, ?callable $reque
     $endpoint = webmention_sender_link_header_endpoint((string) ($headers['link'] ?? ''), $baseUrl);
     if ($endpoint === null && (str_contains((string) ($response['content_type'] ?? ''), 'html') || str_contains((string) ($response['content_type'] ?? ''), 'xhtml'))) {
         $endpoint = webmention_sender_html_endpoint((string) ($response['body'] ?? ''), $baseUrl);
+    }
+    if ($endpoint === null && ($response['truncated'] ?? false)) {
+        throw new WebmentionUnsupportedTargetException(
+            (string) ($response['error'] ?? 'Webmention response is too large.')
+        );
     }
     return $endpoint === null ? null : webmention_validate_url($endpoint);
 }
