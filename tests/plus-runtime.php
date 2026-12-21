@@ -146,6 +146,8 @@ try {
     plus_enqueue_job('test.external', [], time() + 3600, 1, 'https://social.example/@author/123');
 
     $maintenance = plus_enqueue_job('photo-gallery.classify', ['asset_key' => 'old-photo'], 900, 1);
+    $gallerySync = plus_enqueue_job('photo-gallery.sync', ['slug' => 'photo-post'], 925, 1);
+    $socialSync = plus_enqueue_job('social.sync', ['archive_id' => 1], 925, 1);
     $announcement = plus_enqueue_job('social.announce', ['slug' => 'new-post'], 950, 1);
     $priorityClaim = plus_claim_job('priority-worker', 30, 1000);
     test_assert(
@@ -153,6 +155,18 @@ try {
         'A social announcement waited behind older bulk maintenance.'
     );
     plus_complete_job((int) $priorityClaim['id'], 'priority-worker', 1000);
+    $gallerySyncClaim = plus_claim_job('gallery-sync-worker', 30, 1000);
+    test_assert(
+        $gallerySyncClaim !== null && $gallerySyncClaim['id'] === $gallerySync['id'],
+        'A new blog gallery projection waited behind bulk classification.'
+    );
+    plus_complete_job((int) $gallerySyncClaim['id'], 'gallery-sync-worker', 1000);
+    $socialSyncClaim = plus_claim_job('social-sync-worker', 30, 1000);
+    test_assert(
+        $socialSyncClaim !== null && $socialSyncClaim['id'] === $socialSync['id'],
+        'A Social projection did not retain FIFO order in its priority tier.'
+    );
+    plus_complete_job((int) $socialSyncClaim['id'], 'social-sync-worker', 1000);
     $maintenanceClaim = plus_claim_job('maintenance-worker', 30, 1000);
     test_assert(
         $maintenanceClaim !== null && $maintenanceClaim['id'] === $maintenance['id'],
